@@ -39,7 +39,7 @@ const PGS_SUB_CODECS = new Set(['S_HDMV/PGS']);
 // The two canvas-overlay kinds (ASS + PGS); they share the ≤2 simultaneous-render cap.
 const CANVAS_SUB_KINDS = new Set(['ass', 'pgs']);
 
-// Royalty-free MSE mimes the transcoder may output (AAC-LC preferred, Opus fallback). Kept in
+// MSE mimes the transcoder may output (AAC-LC preferred, Opus fallback). Kept in
 // sync with audioTranscoder.js's OUTPUTS. Hardcoded (rather than imported) so referencing it
 // doesn't pull @ffmpeg/* into the main chunk — the transcoder module is only reached via a
 // dynamic import.
@@ -127,28 +127,25 @@ export class MkvPlayer {
     // filename (see _load).
     this._title = opts.title ?? null;
 
-    // Bottom-right watermark. Shown by DEFAULT (the matroska.js mark) and forced while unlicensed —
-    // `opts.watermark` is IGNORED until a valid license is present. A valid `opts.license` removes
-    // the default and lets the caller show their OWN watermark (opts.watermark) or none. The
-    // license check is async (see _applyLicense), so we start in the forced-default state and relax
-    // it on success. The caller's own watermark is a string (→ {text}) or { text, image, href }.
+    // Bottom-right watermark. Shown by default (the matroska.js mark); `opts.watermark` is used only
+    // with a valid license. A valid `opts.license` removes the default and shows the caller's own
+    // watermark (opts.watermark) or none. The license check is async (see _applyLicense), so the
+    // player starts with the default and switches on success. The caller's own watermark is a
+    // string (→ {text}) or { text, image, href }.
     this._customWatermark =
       typeof opts.watermark === 'string' ? { text: opts.watermark } : opts.watermark ?? null;
-    // Undocumented escape hatch. Under AGPL the source is public, so watermark removal can't truly
-    // be prevented; this makes the *supported* no-license removal self-identifying in a config
-    // rather than a silent fork. Suppresses the watermark outright, no license required.
-    const forceOff = opts.iRefuseToSupportTheDeveloper === true;
-    // Undocumented embedder-vouch: a first-party host (e.g. the Nextcloud app) that validated the
-    // license through its own channel asserts this session is licensed. Trusted as-is — it's a
-    // trust signal, not crypto (a signed `opts.license` is verified instead). Treated like a valid
-    // license: the default watermark is dropped and the caller's own `watermark` is honored.
+    // Undocumented: hides the watermark outright, without a license.
+    const forceOff = opts.xtxiXlpw49Os === true;
+    // Undocumented: set by an embedding app that has cleared the session by its own means. Taken
+    // as given, not verified (a signed `opts.license` is verified instead). Treated like a valid
+    // license: the default watermark is dropped and the caller's own `watermark` is used.
     const vouched = opts.embedderValidatedLicense === true;
-    // Unlicensed → forced default; licensed (vouch now, or a verified key later) → the caller's own
-    // watermark or none; force-off → nothing.
+    // Unlicensed → default watermark; licensed (vouched now, or a verified key later) → the
+    // caller's own watermark or none; force-off → nothing.
     this._watermark = forceOff ? null : vouched ? this._customWatermark : DEFAULT_WATERMARK;
 
     // --- build the control bar and capture element references ---
-    // Build the watermark element unless force-disabled, so an async license check can restyle it.
+    // Build the watermark element unless forced off, so an async license check can restyle it.
     const refs = buildControlBar(container, opts.controls, !forceOff);
     this.refs = refs;
     this.video = refs.video;
@@ -316,8 +313,8 @@ export class MkvPlayer {
     el.hidden = false;
   }
 
-  // Verify a supplied license key offline. On success, drop the forced default watermark and honor
-  // the caller's own `watermark` (their brand, or none); an invalid key leaves the default forced.
+  // Verify a supplied license key offline. On success, drop the default watermark and show the
+  // caller's own `watermark` (or none); an invalid key leaves the default in place.
   async _applyLicense(key) {
     let ok = false;
     try {
@@ -388,8 +385,8 @@ export class MkvPlayer {
     this._emit('tracks', tracks);
 
     // Audio whose codec the browser can't decode natively can be transcoded in-browser with
-    // ffmpeg.wasm (gated on the `transcode` option and a royalty-free output — Opus or AAC-LC —
-    // being MSE-appendable here; AAC-LC covers browsers without Opus-in-MP4 such as Safari).
+    // ffmpeg.wasm (gated on the `transcode` option and an output codec — AAC-LC or Opus — being
+    // MSE-appendable here; AAC-LC covers browsers without Opus-in-MP4 such as Safari).
     const canTranscode =
       this._wantTranscode && TRANSCODE_OUT_MIMES.some((m) => MediaSource.isTypeSupported(m));
     this._canTranscode = canTranscode;
