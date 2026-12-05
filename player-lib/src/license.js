@@ -9,7 +9,7 @@
 //   where `payload` is a URL-encoded query string, currently just "email=<addr>".
 //
 // The signature is verified but NOT bound to any origin (signature-only): a valid key unlocks on
-// any site. The signing SEED must stay secret; the public key below is meant to be published.
+// any site. Only the public key is embedded here.
 //
 const PUBLIC_KEY_HEX = 'a962ad6207366d57edf1c9b2d0742f99dd660908556470f49d8a2332ccf71e15';
 

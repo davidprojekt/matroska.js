@@ -16,7 +16,7 @@
 //                                        // or { text, image, href }. image = logo URL; href = link.
 //                                        // Fades/lifts with the controls (see style.css).
 //     ffmpeg: { coreURL, wasmURL },     // where to load the ffmpeg.wasm core from (any CORS-enabled origin)
-//     onStatus(msg, { level }) {},      // level: 'loading' | 'info'
+//     onStatus(msg, { level }) {},      // level: 'loading' | 'info' | 'warning'
 //     onError(err) {},
 //     onReady({ videoCodec, audioCodec, subtitleCount, durationMs }) {},
 //     onTracks(tracks) {},

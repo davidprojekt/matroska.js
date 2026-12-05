@@ -17,7 +17,7 @@ into fragmented MP4 (fMP4)** that is fed to a `<video>` element through Media So
 Extensions — no upload, and video is never transcoded. The browser plays it as long as
 the video codec is web-compatible, with **switchable audio and subtitle tracks**,
 chapters, and seeking. Audio in a codec the browser can't decode is **transcoded
-in-browser** by a royalty-free [ffmpeg.wasm](https://ffmpegwasm.netlify.app/) core
+in-browser** by an audio-only [ffmpeg.wasm](https://ffmpegwasm.netlify.app/) core
 (offline-first, no CDN dependency); video still plays untouched.
 
 Two subtitle families are rendered over a canvas overlay, and up to **two can show at
@@ -47,7 +47,7 @@ This is a Cargo workspace + a small web frontend:
 | `ebml-spec`   | A proc-macro that ingests the official EBML/Matroska schema XML **at compile time**, so every element ID knows its name and type. (MIT) |
 | `ebml-wasm`   | The **EBML/Matroska parser core**: a forward-only **async iterator** over `EbmlElement`s plus the byte sources (`FetchSource`, `FsSource`, `MemSource`), exposed to JS via `wasm-bindgen` (`EbmlReader`, `FetchSourceEbml`). Container parsing only — no remuxing. (MIT) |
 | `mkv-player`  | The **MKV→fMP4 remuxer and player**, built on `ebml-wasm` and exposed to JS via `wasm-bindgen`. `MatroskaPlayer` (in `player.rs`) exposes `open(url)`, `tracks()`, `init_segment()`, `media_segment()`, `audio_chunk()` (for transcoding), `cue_offset()`, `cue_times()`, `chapters()`, `font_attachments()`, and the subtitle accessors `subtitles()` (text→WebVTT), `subtitle_header()` / `subtitle_events()` (ASS), and `subtitle_bitmap_events()` (PGS→`.sup`). The fMP4 box writer lives in `fmp4.rs`, block/sample extraction and subtitle-block decompression in `remux.rs` / `track.rs`, the seek index in `index.rs`, and the streaming byte source in `stream_source.rs`. (AGPL-3.0) |
-| `player-lib`  | **`@matroska-js/player`** — the **reusable player library** all frontends are built on: [video.js v10](https://www.npmjs.com/package/@videojs/html) (`@videojs/html`) UI driving MSE from the `mkv-player` WASM remuxer, ASS/SSA subtitles via libass (JASSUB), PGS subtitles via libpgs, and in-browser audio transcoding via a bundled royalty-free ffmpeg.wasm core. `createPlayer(container, opts)` builds the control bar (controls are configurable/removable). (AGPL-3.0) |
+| `player-lib`  | **`@matroska-js/player`** — the **reusable player library** all frontends are built on: [video.js v10](https://www.npmjs.com/package/@videojs/html) (`@videojs/html`) UI driving MSE from the `mkv-player` WASM remuxer, ASS/SSA subtitles via libass (JASSUB), PGS subtitles via libpgs, and in-browser audio transcoding via a bundled audio-only ffmpeg.wasm core. `createPlayer(container, opts)` builds the control bar (controls are configurable/removable). (AGPL-3.0) |
 | `player-web`  | The **MKV player demo**: a URL box, local-file picker, and copy-shareable-link button around `@matroska-js/player`. (AGPL-3.0) |
 | **[matroska-player-nextcloud](https://github.com/davidprojekt/matroska-player-nextcloud)** ↗ | A **[Nextcloud](https://nextcloud.com/) app** that plays `.mkv` / `.mka` files in the Files **Viewer** via `@matroska-js/player`. Lives in its **own repository** (built on the published npm package). (AGPL-3.0) |
 | `matroska-inspector`| A browser demo UI: drop a local video file and explore its EBML structure as a tree with a hex inspector, plus a quick metadata summary (tracks, languages, resolution, duration). Uses only the `ebml-wasm` parser. (MIT) |
@@ -153,8 +153,4 @@ This repository is split by component:
   study, modify, and share them, but if you distribute them **or run a modified
   version as a network service**, you must release your source under the same license.
 
-### Commercial licensing
-
-The AGPL components may also be offered under a separate commercial license for organizations that require terms different from the AGPL-3.0-only license — including use of @matroska-js/player in closed-source or SaaS products without the AGPL's source-disclosure obligations, or for watermark-free builds.
-
-The author holds the necessary copyright and is preparing commercial licensing options. To discuss future licensing arrangements, contact [licensing@davidschneider.xyz](mailto:licensing@davidschneider.xyz).
+For other licensing terms, contact licensing@davidschneider.xyz.

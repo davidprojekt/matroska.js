@@ -1,7 +1,7 @@
 #!/bin/bash
 # Patched copy of ffmpeg.wasm's build/ffmpeg-wasm.sh, overlaid into the build context by build.sh.
 # The only change from upstream: drop `-Llibpostproc`/`-lpostproc`. libpostproc requires
-# `--enable-gpl`, which our royalty-free LGPL build deliberately omits, so libpostproc.a is never
+# `--enable-gpl`, which this LGPL build omits, so libpostproc.a is never
 # produced and the upstream hardcoded `-lpostproc` breaks the link.
 #
 # `-o <OUTPUT_FILE_NAME>` must be provided when using this build script.

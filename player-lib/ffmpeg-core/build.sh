@@ -22,7 +22,7 @@ PIN_SHA="71aa99d37c02a7b4c435275ca9ef50e612f6efa1"
 REPO="https://github.com/ffmpegwasm/ffmpeg.wasm"
 
 [ -f "$envfile" ] || { echo "ERROR: profile '$profile' not found ($envfile)."; \
-  echo "For a bigger build: cp profiles/full.env.example profiles/full.env  (read the patent notice)."; exit 1; }
+  echo "For a bigger build: cp profiles/full.env.example profiles/full.env  (see its header)."; exit 1; }
 # shellcheck disable=SC1090
 source "$envfile"
 : "${FFMPEG_CONF:?profile must set FFMPEG_CONF}"
@@ -90,7 +90,7 @@ cat > "$out/SOURCE.md" <<EOF
 
 This \`ffmpeg-core.js\` / \`ffmpeg-core.wasm\` is a WebAssembly build of FFmpeg, produced from
 unmodified upstream sources at pinned versions. It is **LGPL-2.1-or-later** (configured **without**
-\`--enable-gpl\` and **without** \`--enable-nonfree\`), audio-only, royalty-free.
+\`--enable-gpl\` and **without** \`--enable-nonfree\`), audio-only.
 
 ## Sources
 - FFmpeg **n5.1.4** — https://github.com/FFmpeg/FFmpeg/tree/n5.1.4

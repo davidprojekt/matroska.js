@@ -8,11 +8,10 @@
 // SharedArrayBuffer means no COOP/COEP cross-origin isolation, which would break this
 // embeddable/iframed player.
 //
-// Output is ROYALTY-FREE. The bundled core is a custom LGPL, audio-only build (see ffmpeg-core/):
-// Opus (preferred — smallest, unquestionably patent-free) with AAC-LC as a fallback. AAC-LC's core
-// patents have expired, so it counts as royalty-free here, and it is universally MSE-appendable —
-// including Safari, which supports neither Opus nor FLAC in MP4. The output codec is chosen at
-// runtime from what MediaSource can actually append.
+// The bundled core is a custom LGPL, audio-only build (see ffmpeg-core/). Output is AAC-LC
+// (preferred: universally MSE-appendable, including Safari, which supports neither Opus nor FLAC
+// in MP4) or Opus as a fallback. The output codec is chosen at runtime from what MediaSource can
+// actually append.
 
 import { FFmpeg } from '@ffmpeg/ffmpeg';
 import { toBlobURL } from '@ffmpeg/util';
@@ -33,16 +32,16 @@ const MUX_ARGS = [
   '-f', 'mp4',
 ];
 
-// Output candidates, best first. AAC-LC (its core patents have expired) is preferred: it encodes
-// reliably in wasm and is universally MSE-appendable, including Safari. Opus is the fallback —
-// smaller and unquestionably royalty-free, and it encodes fine now the core is built without wasm
-// SIMD (see ffmpeg-core/build.sh; the ffmpegwasm libopus aborts under -msimd128).
+// Output candidates, best first. AAC-LC is preferred: it encodes reliably in wasm and is
+// universally MSE-appendable, including Safari. Opus is the fallback: smaller, and it encodes fine
+// now the core is built without wasm SIMD (see ffmpeg-core/build.sh; the ffmpegwasm libopus aborts
+// under -msimd128).
 const OUTPUTS = [
   { mime: 'audio/mp4; codecs="mp4a.40.2"', codec: ['-c:a', 'aac', '-b:a', '192k', '-ac', '2'] },
   { mime: 'audio/mp4; codecs="opus"', codec: ['-c:a', 'libopus', '-b:a', '160k', '-ac', '2'] },
 ];
 
-/** The first royalty-free output MSE can append here, or null if none (e.g. Safari). */
+/** The first output MSE can append here, or null if none. */
 function pickOutput() {
   const MS = typeof MediaSource !== 'undefined' ? MediaSource : null;
   return OUTPUTS.find((o) => MS && MS.isTypeSupported(o.mime)) || null;
@@ -63,10 +62,10 @@ export class AudioTranscoder {
     }
     this.coreURL = coreURL;
     this.wasmURL = wasmURL;
-    // Choose the royalty-free output codec this browser can actually append via MSE.
+    // Choose the output codec this browser can actually append via MSE.
     this.output = pickOutput();
     if (!this.output) {
-      throw new Error('AudioTranscoder: no royalty-free MSE output (Opus/FLAC) supported here');
+      throw new Error('AudioTranscoder: no supported MSE output (AAC-LC/Opus) in this browser');
     }
     this.ffmpeg = null;
     this.loadPromise = null;

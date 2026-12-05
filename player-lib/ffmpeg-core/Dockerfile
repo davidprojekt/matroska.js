@@ -3,11 +3,11 @@
 # Builds a custom single-thread ffmpeg.wasm core for the MKV player's audio transcoder.
 #
 # Trimmed + podman-compatible fork of ffmpegwasm/ffmpeg.wasm's Dockerfile (pinned via build.sh):
-#  - only the ROYALTY-FREE / LGPL libraries are compiled (libogg, libopus, libvorbis, zlib);
-#    the GPL/patent-encumbered stages (x264, x265, libvpx, lame, theora, webp, freetype, fribidi,
-#    harfbuzz, libass, zimg) are dropped entirely,
+#  - only the permissive audio libraries are compiled (libogg, libopus, libvorbis, zlib); the
+#    other stages (x264, x265, libvpx, lame, theora, webp, freetype, fribidi, harfbuzz, libass,
+#    zimg) are dropped entirely,
 #  - ffmpeg is configured WITHOUT --enable-gpl / --enable-nonfree and with --disable-everything,
-#    then a free audio whitelist is re-enabled (see FFMPEG_CONF / free-audio.env),
+#    then an audio whitelist is re-enabled (see FFMPEG_CONF / free-audio.env),
 #  - `ADD <git-url>#branch` (a BuildKit-only feature) is replaced with `RUN git clone` so this
 #    builds under podman/buildah, not just docker buildx.
 #
@@ -29,7 +29,7 @@ ENV EM_TOOLCHAIN_FILE=$EMSDK/upstream/emscripten/cmake/Modules/Platform/Emscript
 ENV FFMPEG_ST=$FFMPEG_ST
 RUN apt-get update && apt-get install -y pkg-config autoconf automake libtool ragel git
 
-# --- Royalty-free libraries only (all BSD/permissive) -----------------------------------------
+# --- Audio libraries only (all BSD/permissive) -----------------------------------------------
 
 FROM emsdk-base AS ogg-builder
 RUN git clone --depth 1 -b v1.3.4 https://github.com/ffmpegwasm/Ogg.git /src
@@ -63,7 +63,7 @@ COPY --from=vorbis-builder $INSTALL_DIR $INSTALL_DIR
 COPY --from=zlib-builder $INSTALL_DIR $INSTALL_DIR
 
 FROM ffmpeg-base AS ffmpeg-builder
-# The full configure line (LGPL, --disable-everything + a royalty-free audio whitelist) is passed
+# The full configure line (LGPL, --disable-everything + an audio whitelist) is passed
 # from the selected profile (see build.sh / profiles/*.env). NO --enable-gpl / --enable-nonfree.
 ARG FFMPEG_CONF
 COPY build/ffmpeg.sh /src/build.sh

@@ -55,5 +55,4 @@ that codec in MP4 via MSE. (In-browser audio transcoding for non-decodable audio
 
 ## License
 
-AGPL-3.0-only. © David Schneider. A separate commercial license — without the AGPL's
-source-disclosure obligations — is available; contact **licensing@davidschneider.xyz**.
+AGPL-3.0-only. For other licensing terms, contact licensing@davidschneider.xyz.

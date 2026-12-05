@@ -64,18 +64,16 @@ controls: { preset: 'full', dock: 'below' }
 ffmpeg.wasm is used only to transcode **audio** tracks the browser can't decode natively in the
 remuxed fMP4 (video is always remuxed by the `@matroska-js/remux` WASM — ffmpeg never touches video). The
 transcoder outputs **AAC-LC** (preferred — encodes reliably, universal MSE incl. Safari) or **Opus**
-(fallback) — both royalty-free (AAC-LC's core patents have expired). Never a GPL/patent video codec.
+(fallback).
 
-**The bundled core is a custom build, not `@ffmpeg/core`.** The stock npm core is built
-`--enable-gpl --enable-nonfree`, which is non-redistributable and patent-encumbered. Instead,
-`ffmpeg-core/` compiles our own **LGPL, audio-only** core (all native/BSD codecs — AGPL-compatible,
-no x264/x265). It decodes Vorbis/Opus/FLAC/ALAC/WavPack/TTA/PCM plus AAC-LC, AC-3, E-AC-3 and DTS
-core, and encodes AAC-LC/Opus/FLAC. Copyleft is clean (LGPL); the included lossy codecs are either
-royalty-free or have expired core patents (AAC-LC, AC-3, DTS core) — **except E-AC-3, which is newer
-and may still be patented in your jurisdiction**. HE-AAC/xHE-AAC, MLP and DTS-HD are excluded.
+**The core is a custom build, not `@ffmpeg/core`.** The stock npm core is built with
+`--enable-gpl --enable-nonfree` and includes video codecs. Instead, `ffmpeg-core/` compiles an
+**LGPL, audio-only** core (ffmpeg's native codecs plus BSD libraries — AGPL-compatible). It decodes
+Vorbis/Opus/FLAC/ALAC/WavPack/TTA/PCM plus AAC, AC-3, E-AC-3 and DTS, and encodes AAC-LC/Opus/FLAC.
+TrueHD/MLP are not included.
 
 ```sh
-npm run build:ffmpeg                       # builds the default `free-audio` core (Docker; slow once)
+npm run build:ffmpeg                       # builds the default `free-audio` core (podman/docker; slow once)
 ```
 
 This is a **separate, cached** step — it isn't part of the app build. `scripts/setup-ffmpeg-core.mjs`
@@ -83,9 +81,8 @@ then copies the built `ffmpeg-core/dist/<profile>/` (core + `LICENSE` + `SOURCE.
 offer) into the consuming app's `public/ffmpeg/`, served same-origin. If the core hasn't been built,
 the setup script warns and skips — the app still runs, transcoding just stays off.
 
-Need the remaining still-patented lossless codecs (MLP, DTS-HD)? Build the opt-in `full`
-profile yourself, accepting the patent responsibility — see `ffmpeg-core/README.md`. The shipped
-default stays `free-audio`.
+Need TrueHD/MLP, or a different codec set? Build another profile, e.g. the opt-in `full` example —
+see `ffmpeg-core/README.md`. The shipped default stays `free-audio`.
 
 Which decoders a core contains depends on how it was built, so before a track that needs
 transcoding is played, the player transcodes about one second of it as a test. If that fails, it
@@ -129,3 +126,7 @@ and `@ffmpeg/util` to `@matroska-js/player/src/ffmpeg-stub.js` and define `__TRA
 ```sh
 npm test   # node --test src/mse.test.js
 ```
+
+## License
+
+AGPL-3.0-only. For other licensing terms, contact licensing@davidschneider.xyz.

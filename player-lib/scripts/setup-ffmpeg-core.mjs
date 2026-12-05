@@ -1,6 +1,6 @@
 // Copies our custom-built ffmpeg.wasm core (see ../ffmpeg-core/) into the consuming app's
-// public/ffmpeg/ so it is served same-origin — offline-first, no CDN. The core is LGPL, audio-only
-// and royalty-free (built by `npm run build:ffmpeg` in @matroska-js/player); its LICENSE + SOURCE.md are
+// public/ffmpeg/ so it is served same-origin — offline-first, no CDN. The core is LGPL and
+// audio-only (built by `npm run build:ffmpeg` in @matroska-js/player); its LICENSE + SOURCE.md are
 // copied alongside to satisfy the LGPL source-availability obligation.
 //
 // This is a SEPARATE, cached step from the app build: if the core hasn't been built yet, this
