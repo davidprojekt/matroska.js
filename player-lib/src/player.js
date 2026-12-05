@@ -45,6 +45,38 @@ const CANVAS_SUB_KINDS = new Set(['ass', 'pgs']);
 // dynamic import.
 const TRANSCODE_OUT_MIMES = ['audio/mp4; codecs="mp4a.40.2"', 'audio/mp4; codecs="opus"'];
 
+// How long (ms) a notice stays over the video before it hides itself (see _notice).
+const NOTICE_MS = 8000;
+
+// Readable names for Matroska audio codec ids, matched by prefix (A_AAC/MPEG4/LC → AAC), for
+// user-facing messages. Anything unlisted falls back to the raw codec id.
+const AUDIO_CODEC_NAMES = [
+  ['A_EAC3', 'E-AC-3'],
+  ['A_AC3', 'AC-3'],
+  ['A_DTS', 'DTS'],
+  ['A_TRUEHD', 'TrueHD'],
+  ['A_MLP', 'MLP'],
+  ['A_AAC', 'AAC'],
+  ['A_OPUS', 'Opus'],
+  ['A_VORBIS', 'Vorbis'],
+  ['A_FLAC', 'FLAC'],
+  ['A_ALAC', 'ALAC'],
+  ['A_MPEG/L3', 'MP3'],
+  ['A_MPEG/L2', 'MP2'],
+  ['A_WAVPACK4', 'WavPack'],
+  ['A_TTA1', 'TTA'],
+  ['A_PCM', 'PCM'],
+];
+
+function audioCodecName(track) {
+  const id = track?.codec_id || '';
+  const hit = AUDIO_CODEC_NAMES.find(([prefix]) => id.startsWith(prefix));
+  return hit ? hit[1] : id || 'unknown';
+}
+
+// Whether the browser can play a track's remuxed fMP4 directly.
+const nativelySupported = (t) => !!t.mime && MediaSource.isTypeSupported(t.mime);
+
 const subKind = (t) =>
   ASS_SUB_CODECS.has(t.codec_id)
     ? 'ass'
@@ -163,6 +195,13 @@ export class MkvPlayer {
     this._onPrevChapter = () => this._goToPrevChapter();
     this._onNextChapter = () => this._goToNextChapter();
     this._onTimeUpdate = () => this._highlightCurrentChapter();
+    // A click dismisses a notice; it must not reach the player's click-to-play gesture.
+    this._onNoticeClick = (e) => {
+      e.stopPropagation();
+      this._hideNotice();
+    };
+    this._noticeTimer = null;
+    if (refs.notice) refs.notice.addEventListener('click', this._onNoticeClick);
     if (refs.prevChapter) refs.prevChapter.addEventListener('click', this._onPrevChapter);
     if (refs.nextChapter) refs.nextChapter.addEventListener('click', this._onNextChapter);
     this.video.addEventListener('timeupdate', this._onTimeUpdate);
@@ -192,6 +231,25 @@ export class MkvPlayer {
   _status(msg, level = 'info') {
     console.log('[player]', msg);
     this._emit('status', msg, { level });
+  }
+
+  // Show a short message over the video — something the viewer should know while watching (e.g.
+  // an audio track that can't be played) — and emit it as a 'warning' status. Hides itself after
+  // NOTICE_MS; a click dismisses it sooner.
+  _notice(msg) {
+    this._status(msg, 'warning');
+    const el = this.refs.notice;
+    if (!el) return;
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(this._noticeTimer);
+    this._noticeTimer = setTimeout(() => this._hideNotice(), NOTICE_MS);
+  }
+
+  _hideNotice() {
+    clearTimeout(this._noticeTimer);
+    this._noticeTimer = null;
+    if (this.refs.notice) this.refs.notice.hidden = true;
   }
 
   // Filename component of a URL, for use as a fallback title. Returns null for blob:/data:
@@ -322,7 +380,6 @@ export class MkvPlayer {
     const durationMs = Number(player.duration_ms());
     const cueTimes = JSON.parse(player.cue_times()).map(Number);
 
-    const nativelySupported = (t) => t.mime && MediaSource.isTypeSupported(t.mime);
     const videoTracks = tracks.filter((t) => t.type === 'video');
     const audioTracks = tracks.filter((t) => t.type === 'audio');
     const subtitleTracks = tracks.filter((t) => t.type === 'subtitle');
@@ -335,7 +392,7 @@ export class MkvPlayer {
     // being MSE-appendable here; AAC-LC covers browsers without Opus-in-MP4 such as Safari).
     const canTranscode =
       this._wantTranscode && TRANSCODE_OUT_MIMES.some((m) => MediaSource.isTypeSupported(m));
-    const audioPlayable = (t) => nativelySupported(t) || canTranscode;
+    this._canTranscode = canTranscode;
 
     // Spin up the transcoder (lazily — it only downloads the ffmpeg core on first use) when
     // some audio track needs it. Confined to a dynamic import so a `transcode:false` build
@@ -354,25 +411,6 @@ export class MkvPlayer {
       (canTranscode ? audioTracks.find((t) => t.default) || audioTracks[0] || null : null) ||
       null;
 
-    // Audio track menu (v10 has no audio-track feature, so this is custom).
-    if (this.audioMenu) {
-      this.audioMenu.setItems(
-        audioTracks.map((t) => {
-          const native = nativelySupported(t);
-          const tag = native ? '' : canTranscode ? ' [transcoded]' : ' [unsupported]';
-          return {
-            value: String(t.number),
-            label: `${t.language || '??'} — ${t.name || t.codec_id}${tag}`,
-            disabled: !audioPlayable(t),
-            selected: t === defaultAudio,
-          };
-        })
-      );
-      this.audioMenu.setAvailable(audioTracks.length > 0);
-    }
-
-    // Chapter menu — titles in the starting audio's language (rebuilt on audio change).
-    this._buildChapterMenu(defaultAudio ? defaultAudio.language : null);
     this._buildChapterMarkers(durationMs);
 
     // ASS (libass) and PGS (libpgs) tracks render over a canvas overlay; a cue cache is
@@ -406,7 +444,7 @@ export class MkvPlayer {
       this.subsMenu.setAvailable(subtitleTracks.length > 0);
     }
 
-    this.controller = new MseController(
+    const controller = new MseController(
       player,
       this.video,
       tracks,
@@ -414,10 +452,44 @@ export class MkvPlayer {
       cueTimes,
       this.transcoder
     );
-    if (defaultAudio && !nativelySupported(defaultAudio) && canTranscode) {
+    this.controller = controller;
+
+    // A track that needs transcoding is test-transcoded before playback (probeAudio): an ffmpeg
+    // core without its decoder would otherwise leave the audio buffer empty, and MSE then never
+    // starts the video either. On failure, try the next track that needs transcoding (there is no
+    // native one, or defaultAudio would be it); if none works, play without sound.
+    let startAudio = defaultAudio;
+    if (defaultAudio && !nativelySupported(defaultAudio)) {
       this._status('Preparing audio transcoder… (first load downloads the decoder)', 'loading');
+      startAudio = null;
+      const candidates = [defaultAudio, ...audioTracks.filter((t) => t !== defaultAudio)];
+      for (const t of candidates) {
+        if (this.destroyed || this.controller !== controller) return;
+        if (await controller.probeAudio(t)) {
+          startAudio = t;
+          break;
+        }
+      }
+      if (this.destroyed || this.controller !== controller) return;
     }
-    await this.controller.start(videoTrack, defaultAudio);
+
+    // Menus that depend on the starting audio: the audio menu itself, and chapter titles in its
+    // language (rebuilt on audio change).
+    this._buildAudioMenu(startAudio);
+    const audioLang = (startAudio || defaultAudio)?.language ?? null;
+    this._buildChapterMenu(audioLang);
+
+    if (audioTracks.length && !startAudio) {
+      const names = [...new Set(audioTracks.map(audioCodecName))].join(', ');
+      this._notice(`This browser can't play the audio (${names}). Playing without sound.`);
+    } else if (startAudio && defaultAudio && startAudio !== defaultAudio) {
+      this._notice(
+        `This browser can't play the ${audioCodecName(defaultAudio)} audio track. ` +
+          `Playing ${this._audioLabel(startAudio)} instead.`
+      );
+    }
+
+    await this.controller.start(videoTrack, startAudio);
 
     // Stream cues for every canvas-rendered track (ASS + PGS) from the start (caches fill as
     // playback progresses), so enabling a track later is instant and never drops the line
@@ -435,11 +507,11 @@ export class MkvPlayer {
     this._loadFonts(player, url).catch((e) => console.warn('font loading failed', e));
 
     // Soft-force any forced subtitle matching the starting audio language.
-    if (defaultAudio) this._applyForcedSubtitle(defaultAudio.language);
+    if (audioLang) this._applyForcedSubtitle(audioLang);
 
     const info = {
       videoCodec: videoTrack ? videoTrack.codec_string : null,
-      audioCodec: defaultAudio ? defaultAudio.codec_string : null,
+      audioCodec: startAudio ? startAudio.codec_string : null,
       subtitleCount: subtitleTracks.length,
       durationMs,
     };
@@ -549,13 +621,53 @@ export class MkvPlayer {
   }
 
   // Menu callbacks.
-  _onAudioSelect(number) {
-    if (this.controller) this.controller.switchAudio(number);
+  async _onAudioSelect(number) {
+    const controller = this.controller;
+    if (!controller) return;
     const t = this.trackList.find((x) => x.number === number);
+    const previous = controller.audio$ ? controller.audio$.track : null;
+    const switched = await controller.switchAudio(number);
+    if (this.controller !== controller) return; // a new file was loaded meanwhile
+    if (!switched) {
+      // Keep the current track: re-check it in the menu (and grey out the one that failed).
+      this._buildAudioMenu(previous);
+      if (t && controller.audioUnplayable(number)) {
+        this._notice(`This browser can't play the ${audioCodecName(t)} audio track.`);
+      }
+      return;
+    }
     if (t) {
       this._applyForcedSubtitle(t.language);
       this._buildChapterMenu(t.language); // re-pick chapter titles for the new audio language
     }
+  }
+
+  // Audio track menu (v10 has no audio-track feature, so this is custom). A track the browser
+  // can't play natively is tagged [transcoded] while transcoding is available, and disabled as
+  // [unsupported] when it isn't or when probing showed the core can't decode it.
+  _buildAudioMenu(selected) {
+    if (!this.audioMenu) return;
+    const audioTracks = this.trackList.filter((t) => t.type === 'audio');
+    this.audioMenu.setItems(
+      audioTracks.map((t) => {
+        const native = nativelySupported(t);
+        const playable =
+          native ||
+          (this._canTranscode && !(this.controller && this.controller.audioUnplayable(t.number)));
+        const tag = native ? '' : playable ? ' [transcoded]' : ' [unsupported]';
+        return {
+          value: String(t.number),
+          label: `${this._audioLabel(t)}${tag}`,
+          disabled: !playable,
+          selected: t === selected,
+        };
+      })
+    );
+    this.audioMenu.setAvailable(audioTracks.length > 0);
+  }
+
+  _audioLabel(t) {
+    return `${t.language || '??'} — ${t.name || t.codec_id}`;
   }
 
   _onSubSelect(values) {
@@ -753,6 +865,7 @@ export class MkvPlayer {
     this.chapterList = [];
     if (this.refs.chapterMarkers) this.refs.chapterMarkers.textContent = '';
     this._setTitle('');
+    this._hideNotice();
   }
 
   destroy() {
@@ -762,6 +875,7 @@ export class MkvPlayer {
     if (this.refs.prevChapter) this.refs.prevChapter.removeEventListener('click', this._onPrevChapter);
     if (this.refs.nextChapter) this.refs.nextChapter.removeEventListener('click', this._onNextChapter);
     this.video.removeEventListener('timeupdate', this._onTimeUpdate);
+    if (this.refs.notice) this.refs.notice.removeEventListener('click', this._onNoticeClick);
     this.audioMenu?.destroy();
     this.subsMenu?.destroy();
     this.chapterMenu?.destroy();

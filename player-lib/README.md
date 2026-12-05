@@ -19,7 +19,7 @@ const player = createPlayer(document.querySelector('#player'), {
     coreURL: 'https://cdn.example.com/ffmpeg/ffmpeg-core.js',
     wasmURL: 'https://cdn.example.com/ffmpeg/ffmpeg-core.wasm',
   },
-  onStatus: (msg, { level }) => {},       // level: 'loading' | 'info'
+  onStatus: (msg, { level }) => {},       // level: 'loading' | 'info' | 'warning'
   onError:  (err) => {},
   onReady:  (info) => {},                 // { videoCodec, audioCodec, subtitleCount, durationMs }
   onTracks: (tracks) => {},
@@ -32,6 +32,10 @@ player.destroy();
 
 `createPlayer(container, opts)` builds the `<video-player>` markup into `container` and
 returns `{ load(url, opts?), destroy(), on(event, fn), off(event, fn), video }`.
+
+Messages the viewer should see while watching (currently: an audio track that can't be played)
+appear as a short notice over the video (`.mkv-notice`; it hides after a few seconds or on click)
+and are also emitted as a `status` with level `'warning'`.
 
 ### Controls
 
@@ -82,6 +86,12 @@ the setup script warns and skips — the app still runs, transcoding just stays 
 Need the remaining still-patented lossless codecs (MLP, DTS-HD)? Build the opt-in `full`
 profile yourself, accepting the patent responsibility — see `ffmpeg-core/README.md`. The shipped
 default stays `free-audio`.
+
+Which decoders a core contains depends on how it was built, so before a track that needs
+transcoding is played, the player transcodes about one second of it as a test. If that fails, it
+moves on to the next audio track it can transcode, or plays the video without sound. Either way
+it shows a notice, and the failed track is disabled in the audio menu. The same test runs before
+switching to such a track; on failure the current track keeps playing.
 
 `ffmpeg.coreURL` / `ffmpeg.wasmURL` let a consumer point at any host (fetched via `toBlobURL`, so a
 cross-origin host must send permissive CORS); when omitted they default to

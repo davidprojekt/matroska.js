@@ -196,6 +196,27 @@ video-player:has(.media-default-skin--dock-below:not(:fullscreen)) {
       var(--media-controls-transition-timing-function, ease-out);
 }
 .mkv-watermark[hidden] { display: none; }
+
+/* Short messages over the video (e.g. an audio track that can't be played), top-center below the
+   title bar. z-index 9 like the watermark: below the control bar so its menus stay on top. Click
+   dismisses it, so unlike the watermark it takes pointer events. */
+.mkv-notice {
+  position: absolute;
+  top: 3rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9;
+  max-width: calc(100% - 2rem);
+  padding: 0.5rem 0.9rem;
+  border-radius: 0.5rem;
+  background: rgba(0, 0, 0, 0.75);
+  color: var(--media-color-primary, oklch(1 0 0));
+  font-size: 0.9rem;
+  line-height: 1.35;
+  text-align: center;
+  cursor: pointer;
+}
+.mkv-notice[hidden] { display: none; }
 .mkv-watermark img { display: block; height: 1.5rem; width: auto; }
 /* A linked watermark is clickable (the base element stays click-through). */
 .mkv-watermark.mkv-watermark--link { pointer-events: auto; }

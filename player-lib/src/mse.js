@@ -26,6 +26,11 @@ const KEEP_BEHIND_S = 30;
 const EVICT_BEHIND_S = 45;
 const QUOTA_KEEP_BEHIND_S = 10;
 
+// Length (ms) of the audio read that probeAudio() test-transcodes before a track that needs
+// transcoding is used. Short on purpose: the result only answers "can the core decode this?"
+// and is then discarded.
+const PROBE_WINDOW_MS = 1000;
+
 // --- DEBUG instrumentation -------------------------------------------------
 // Toggle at runtime in the console: `window.MSE_DEBUG = true` (or `false`).
 // Defaults to on so the buffering bug can be observed without a rebuild.
@@ -355,6 +360,11 @@ export class MseController {
     // up-front download) low, while steady-state still fills to bufferAheadMs.
     this.startBufferMs = 1500;
     this.topUpQueued = false;
+    // Probe results for audio tracks that need transcoding: track number → playable (bool).
+    // See probeAudio(); the orchestrator reads it via audioUnplayable() for the audio menu.
+    this.audioProbes = new Map();
+    // Tail of the reader queue (see acquireReader).
+    this.readerTail = Promise.resolve();
   }
 
   async start(videoTrack, audioTrack) {
@@ -446,6 +456,74 @@ export class MseController {
       return { mime: this.transcoder.mime, transcoded: true };
     }
     return null;
+  }
+
+  // Exclusive use of the WASM reader. The stream source supports one in-flight read at a time
+  // (see stream_source.rs); the fill loop and audio probes both read, so they take turns here.
+  // Resolves to a release function, which the holder must call when done.
+  acquireReader() {
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    const ready = this.readerTail.then(() => release);
+    this.readerTail = this.readerTail.then(() => held);
+    return ready;
+  }
+
+  /**
+   * Whether an audio track can be played. A native track (or one with no plan at all) is
+   * answered by audioPlan(). A track that needs transcoding is test-transcoded from a short read
+   * at `atMs`: which decoders an ffmpeg core has depends on how it was built, so trying is the
+   * only reliable check. The verdict is cached per track. A read that yields no frames proves
+   * nothing and counts as playable.
+   */
+  async probeAudio(track, atMs = 0) {
+    const release = await this.acquireReader();
+    try {
+      return await this.probeAudioLocked(track, atMs);
+    } finally {
+      release();
+    }
+  }
+
+  // probeAudio() for a caller that already holds the reader.
+  async probeAudioLocked(track, atMs) {
+    const plan = this.audioPlan(track);
+    if (!plan) return false;
+    if (!plan.transcoded) return true;
+    if (this.audioProbes.has(track.number)) return this.audioProbes.get(track.number);
+
+    const start = windowStartMs(this.boundaries, atMs);
+    let mkv = null;
+    try {
+      const chunk = await this.player.audio_chunk(
+        BIG(track.number),
+        BIG(start),
+        BIG(start + PROBE_WINDOW_MS)
+      );
+      if (chunk) {
+        mkv = chunk.data; // getter moves the bytes out of the wasm struct
+        chunk.free();
+      }
+    } catch (e) {
+      console.warn('audio probe: read failed', e);
+      return true; // a failed read says nothing about the codec — let playback try
+    }
+    if (!mkv || !mkv.length) return true;
+
+    let playable = false;
+    try {
+      const frag = await this.transcoder.transcode(mkv);
+      playable = !!(frag && frag.length);
+    } catch (e) {
+      console.warn(`audio track ${track.number} (${track.codec_id}) can't be transcoded`, e);
+    }
+    this.audioProbes.set(track.number, playable);
+    return playable;
+  }
+
+  /** True once probeAudio() found that this audio track can't be transcoded. */
+  audioUnplayable(trackNumber) {
+    return this.audioProbes.get(trackNumber) === false;
   }
 
   setupTrack(track) {
@@ -541,6 +619,7 @@ export class MseController {
   async topUp(aheadMs = this.bufferAheadMs) {
     if (this.topUpQueued) return;
     this.topUpQueued = true;
+    const release = await this.acquireReader();
     try {
       // Bound buffer memory before filling more: drop played-out data that's piled up
       // behind the playhead so we never reach the SourceBuffer quota in the first place.
@@ -580,6 +659,7 @@ export class MseController {
       this.maybeEndOfStream();
     } finally {
       this.topUpQueued = false;
+      release();
     }
   }
 
@@ -623,39 +703,51 @@ export class MseController {
     this.topUp();
   }
 
-  /** Switch the active audio track, rebuilding the audio buffer at the playhead. */
+  /**
+   * Switch the active audio track, rebuilding the audio buffer at the playhead. Resolves to
+   * false, leaving the current track in place, when the track can't be played (see
+   * probeAudio()) or the session has no audio buffer to switch.
+   */
   async switchAudio(trackNumber) {
     const track = this.tracks.find((t) => t.number === trackNumber);
-    if (!track || !this.audio$) return;
-    const plan = this.audioPlan(track);
-    if (!plan) return; // not playable (e.g. transcoding disabled)
-    const stream = this.audio$;
+    if (!track || !this.audio$) return false;
 
-    // Drain anything queued and wait for the buffer to be idle.
-    stream.pump.clear();
-    await this.untilIdle(stream.sb);
+    // Hold the reader through probe and swap so no fill pass runs against a half-switched stream.
+    const release = await this.acquireReader();
+    try {
+      if (!(await this.probeAudioLocked(track, this.video.currentTime * 1000))) return false;
+      const plan = this.audioPlan(track);
+      const stream = this.audio$;
 
-    // Switch codec/container if needed, then clear the old audio and re-feed from the playhead.
-    if (plan.mime !== stream.mime && typeof stream.sb.changeType === 'function') {
-      stream.sb.changeType(plan.mime);
-      stream.mime = plan.mime;
-    }
-    if (stream.sb.buffered.length) {
-      stream.sb.remove(0, Infinity);
+      // Drain anything queued and wait for the buffer to be idle.
+      stream.pump.clear();
       await this.untilIdle(stream.sb);
-    }
 
-    stream.track = track;
-    stream.transcoded = plan.transcoded;
-    if (plan.transcoded) {
-      stream.feeder = new TranscodingTrackFeeder(this.player, trackNumber, this.boundaries, stream.pump, this.transcoder);
-    } else {
-      stream.feeder = new TrackFeeder(this.player, trackNumber, this.boundaries, stream.pump);
-      const init = this.player.init_segment(BIG(trackNumber));
-      if (init && init.length) stream.pump.push(init);
+      // Switch codec/container if needed, then clear the old audio and re-feed from the playhead.
+      if (plan.mime !== stream.mime && typeof stream.sb.changeType === 'function') {
+        stream.sb.changeType(plan.mime);
+        stream.mime = plan.mime;
+      }
+      if (stream.sb.buffered.length) {
+        stream.sb.remove(0, Infinity);
+        await this.untilIdle(stream.sb);
+      }
+
+      stream.track = track;
+      stream.transcoded = plan.transcoded;
+      if (plan.transcoded) {
+        stream.feeder = new TranscodingTrackFeeder(this.player, trackNumber, this.boundaries, stream.pump, this.transcoder);
+      } else {
+        stream.feeder = new TrackFeeder(this.player, trackNumber, this.boundaries, stream.pump);
+        const init = this.player.init_segment(BIG(trackNumber));
+        if (init && init.length) stream.pump.push(init);
+      }
+      stream.feeder.seekTo(this.video.currentTime * 1000);
+    } finally {
+      release();
     }
-    stream.feeder.seekTo(this.video.currentTime * 1000);
     await this.topUp();
+    return true;
   }
 
   untilIdle(sb) {
@@ -706,6 +798,19 @@ export function bufferedEndAcrossGaps(buffered, currentMs, tolMs) {
     }
   }
   return end === null ? currentMs : end;
+}
+
+/**
+ * Start (ms) of the boundary window containing `timeMs` — the same window the feeders' seekTo()
+ * picks. `boundaries` is ascending, last entry = duration. Pure/testable.
+ */
+export function windowStartMs(boundaries, timeMs) {
+  let start = boundaries[0] ?? 0;
+  for (let i = 0; i < boundaries.length - 1; i++) {
+    if (boundaries[i] <= timeMs) start = boundaries[i];
+    else break;
+  }
+  return start;
 }
 
 function buildBoundaries(cueTimes, durationMs) {

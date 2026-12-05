@@ -3,7 +3,7 @@
 // infinite-buffering stall (see bufferedEndAcrossGaps in mse.js).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bufferedEndAcrossGaps, chooseFeedTarget, Pump, MseController } from './mse.js';
+import { bufferedEndAcrossGaps, chooseFeedTarget, Pump, MseController, windowStartMs } from './mse.js';
 
 const video = (o) => ({ id: 'video', prioritized: true, deficit: 0, pumpFull: false, done: false, ...o });
 const audio = (o) => ({ id: 'audio', prioritized: false, deficit: 0, pumpFull: false, done: false, ...o });
@@ -198,4 +198,143 @@ test('evictionRange returns null when the old data was already evicted', () => {
   const c = controllerAt(100);
   // Buffer already starts at 80, past the cutoff (70) → nothing left to reclaim.
   assert.equal(c.evictionRange({ buffered: buffered([[80, 95]]) }, 30), null);
+});
+
+// --- audio probing: an audio track the ffmpeg core can't decode must be detected before
+// playback, or the empty audio SourceBuffer keeps MSE from ever starting the video ----------
+
+test('windowStartMs picks the boundary window containing the time', () => {
+  const b = [0, 4000, 8000, 10000];
+  assert.equal(windowStartMs(b, 0), 0);
+  assert.equal(windowStartMs(b, 5000), 4000);
+  assert.equal(windowStartMs(b, 9999), 8000);
+  assert.equal(windowStartMs(b, 10000), 8000); // last entry is the duration, not a window start
+  assert.equal(windowStartMs([], 5000), 0);
+});
+
+const AAC_OUT = 'audio/mp4; codecs="mp4a.40.2"';
+const NATIVE = 'audio/mp4; codecs="flac"';
+globalThis.MediaSource = { isTypeSupported: (m) => m === AAC_OUT || m === NATIVE };
+
+const nativeTrack = { number: 2, type: 'audio', codec_id: 'A_FLAC', mime: NATIVE };
+const eac3Track = { number: 3, type: 'audio', codec_id: 'A_EAC3', mime: 'audio/mp4; codecs="ec-3"' };
+const ac3Track = { number: 4, type: 'audio', codec_id: 'A_AC3', mime: 'audio/mp4; codecs="ac-3"' };
+
+// A controller over a fake WASM player and transcoder. `decodable` lists the track numbers the
+// fake core can transcode; `reads` records every audio_chunk call as [track, startMs, endMs].
+function probeRig({ decodable = [], frames = true, transcoder = true } = {}) {
+  const reads = [];
+  let transcodes = 0;
+  const player = {
+    async audio_chunk(track, start, end) {
+      reads.push([Number(track), Number(start), Number(end)]);
+      if (!frames) return undefined;
+      return { base_seconds: 0, data: new Uint8Array([Number(track)]), free() {} };
+    },
+  };
+  const fakeTranscoder = {
+    mime: AAC_OUT,
+    async transcode(mkv) {
+      transcodes += 1;
+      if (!decodable.includes(mkv[0])) throw new Error('Decoder not found');
+      return new Uint8Array([1, 2, 3]);
+    },
+  };
+  const tracks = [nativeTrack, eac3Track, ac3Track];
+  const c = new MseController(
+    player,
+    { currentTime: 0 },
+    tracks,
+    10000,
+    [0, 4000, 8000],
+    transcoder ? fakeTranscoder : null
+  );
+  return { c, reads, transcodes: () => transcodes };
+}
+
+const quiet = async (fn) => {
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    return await fn();
+  } finally {
+    console.warn = warn;
+  }
+};
+
+test('probeAudio: a native track is playable without any read', async () => {
+  const { c, reads } = probeRig();
+  assert.equal(await c.probeAudio(nativeTrack), true);
+  assert.deepEqual(reads, []);
+});
+
+test('probeAudio: a track the core can decode is playable, and the verdict is cached', async () => {
+  const { c, reads, transcodes } = probeRig({ decodable: [4] });
+  assert.equal(await c.probeAudio(ac3Track), true);
+  assert.equal(await c.probeAudio(ac3Track), true);
+  assert.equal(transcodes(), 1);
+  assert.deepEqual(reads, [[4, 0, 1000]]);
+  assert.equal(c.audioUnplayable(4), false);
+});
+
+test('probeAudio: a track the core cannot decode is unplayable, and the verdict is cached', async () => {
+  const { c, transcodes } = probeRig({ decodable: [4] });
+  assert.equal(await quiet(() => c.probeAudio(eac3Track)), false);
+  assert.equal(c.audioUnplayable(3), true);
+  assert.equal(await c.probeAudio(eac3Track), false);
+  assert.equal(transcodes(), 1);
+});
+
+test('probeAudio: without a transcoder a non-native track is unplayable', async () => {
+  const { c, reads } = probeRig({ transcoder: false });
+  assert.equal(await c.probeAudio(ac3Track), false);
+  assert.deepEqual(reads, []);
+});
+
+test('probeAudio: a read with no frames proves nothing and counts as playable', async () => {
+  const { c, transcodes } = probeRig({ frames: false });
+  assert.equal(await c.probeAudio(eac3Track), true);
+  assert.equal(transcodes(), 0);
+  assert.equal(c.audioUnplayable(3), false);
+});
+
+test('probeAudio reads from the window containing atMs', async () => {
+  const { c, reads } = probeRig({ decodable: [4] });
+  await c.probeAudio(ac3Track, 5500);
+  assert.deepEqual(reads, [[4, 4000, 5000]]);
+});
+
+test('acquireReader hands the reader out one holder at a time, in order', async () => {
+  const { c } = probeRig();
+  const order = [];
+  const releaseA = await c.acquireReader();
+  const b = c.acquireReader().then((release) => {
+    order.push('b');
+    release();
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(order, []); // b waits while a holds the reader
+  order.push('a done');
+  releaseA();
+  await b;
+  assert.deepEqual(order, ['a done', 'b']);
+});
+
+test('switchAudio to an undecodable track returns false and leaves the stream alone', async () => {
+  const { c } = probeRig({ decodable: [4] });
+  const untouched = () => assert.fail('the audio stream must not be touched');
+  const stream = { track: ac3Track, pump: { clear: untouched }, sb: { updating: false } };
+  c.audio$ = stream;
+  assert.equal(await quiet(() => c.switchAudio(3)), false);
+  assert.equal(c.audio$, stream);
+  assert.equal(stream.track, ac3Track);
+  // The reader was released again.
+  const release = await c.acquireReader();
+  release();
+});
+
+test('switchAudio without an audio stream returns false', async () => {
+  const { c } = probeRig({ decodable: [4] });
+  assert.equal(await c.switchAudio(4), false);
 });
